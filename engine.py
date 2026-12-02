@@ -1,5 +1,6 @@
 import csv, io, re, json, zipfile, html, time
-from urllib.parse import urlparse
+from urllib.parse import urlparse, urlencode
+import os
 import requests
 import threading
 from functools import lru_cache
@@ -8,7 +9,7 @@ from datetime import datetime, timezone
 from PIL import Image
 
 API = 'https://commons.wikimedia.org/w/api.php'
-USER_AGENT = 'MediaPackBuilder/1.1 (https://github.com/palayesow/media-pack-builder)'
+USER_AGENT = 'MediaPackBuilder/1.3 (https://github.com/palayesow/media-pack-builder)'
 _lock = threading.Lock()
 _next = 0.0
 class RateLimited(RuntimeError): pass
@@ -69,7 +70,7 @@ def raw_search(query,limit=20):
 def search_images(query,limit=20):
     return [a for a in raw_search(query,limit) if eligible(a)]
 
-def discover(query):
+def discover_commons(query):
     q=normalize(query)
     variants=[q]
     if not q.startswith('File:'):
@@ -88,14 +89,77 @@ def discover(query):
         if any(eligible(a) for a in seen.values()): break
     return {'images':[a for a in seen.values() if eligible(a)][:10],'excluded':[a for a in seen.values() if not eligible(a)],'queries':tried}
 
+def trusted_image(url):
+    p=urlparse(url)
+    h=p.hostname or ''
+    return p.scheme=='https' and not p.username and not p.password and p.port in (None,443) and any(h==d or h.endswith('.'+d) for d in ('upload.wikimedia.org','geograph.org.uk','geograph.org','geograph.ie','europeana.eu','nls.uk','flickr.com','staticflickr.com','si.edu','loc.gov','nypl.org','rijksmuseum.nl','metmuseum.org','artic.edu'))
+
+def openverse(query, source=None):
+    params={'q':query,'page_size':20,'license':'cc0,pdm,by,by-sa'}
+    if source: params['source']=source
+    with requests.get('https://api.openverse.org/v1/images/',params=params,headers={'User-Agent':USER_AGENT},timeout=30) as r:
+        r.raise_for_status(); data=r.json()
+    out=[]
+    for x in data.get('results',[]):
+        lic=x.get('license',''); ver=x.get('license_version') or ''
+        url=x.get('url') or ''
+        out.append(dict(title=x.get('title') or 'Untitled',url=url,source=x.get('foreign_landing_url') or '',license=lic+' '+ver,license_url=x.get('license_url') or '',author=x.get('creator') or '',credit=x.get('attribution') or '',width=x.get('width') or 0,height=x.get('height') or 0,mime='image/jpeg',description='',provider='Openverse / '+str(x.get('source') or x.get('provider') or '')))
+    return out
+
+def europeana(query,key):
+    with requests.get('https://api.europeana.eu/record/v2/search.json',params={'wskey':key,'query':query,'qf':'TYPE:IMAGE','rows':20},headers={'User-Agent':USER_AGENT},timeout=30) as r:
+        r.raise_for_status(); data=r.json()
+    out=[]
+    for x in data.get('items',[]):
+        urls=x.get('edmIsShownBy') or []
+        rights=x.get('rights') or []
+        if not urls: continue
+        out.append(dict(title=' / '.join(x.get('title') or ['Untitled']),url=urls[0],source=x.get('guid') or '',license='',license_url=rights[0] if rights else '',author=' / '.join(x.get('dcCreator') or []),credit=' / '.join(x.get('dataProvider') or []),width=0,height=0,mime='image/jpeg',description='',provider='Europeana'))
+    return out
+
+def discover(query,sources=('Wikimedia Commons','Openverse','Geograph','Europeana','National Library of Scotland'),europeana_key=''):
+    q=normalize(query)
+    if q.startswith('File:'): q=q[5:].rsplit('.',1)[0].replace('_',' ')
+    results=[]; excluded=[]; errors=[]; tried=[]; links=[]
+    if 'Wikimedia Commons' in sources:
+        try:
+            d=discover_commons(query); results.extend(dict(x,provider='Wikimedia Commons') for x in d['images']); excluded.extend(d['excluded']); tried.extend(d['queries'])
+        except Exception as e: errors.append('Wikimedia Commons : '+str(e))
+    for label,provider in [('Openverse',None),('Geograph','geograph'),('Europeana','europeana')]:
+        if label not in sources: continue
+        try:
+            tried.append(label+' : '+q)
+            items=europeana(q,europeana_key) if label=='Europeana' and europeana_key else openverse(q,provider)
+            for x in items:
+                if eligible(x) and trusted_image(x['url']): results.append(x)
+                else: excluded.append(x)
+        except Exception as e: errors.append(label+' : '+str(e))
+    if 'National Library of Scotland' in sources:
+        try:
+            tried.append('Openverse / NLS : '+q)
+            for x in openverse(q+' National Library of Scotland'):
+                if eligible(x) and trusted_image(x['url']): results.append(x)
+                else: excluded.append(x)
+        except Exception as e: errors.append('NLS via Openverse : '+str(e))
+        links.append(('National Library of Scotland — cartes','https://maps.nls.uk/'))
+        links.append(('National Library of Scotland — collections','https://www.nls.uk/'))
+    if 'Geograph' in sources: links.append(('Geograph — recherche manuelle','https://www.geograph.org.uk/'))
+    if 'Europeana' in sources: links.append(('Europeana — recherche manuelle','https://www.europeana.eu/en/search?'+urlencode({'query':q})))
+    seen={}
+    for x in results:
+        if x['url'] not in seen: seen[x['url']]=x
+    return dict(images=list(seen.values())[:40],excluded=excluded,queries=tried,errors=errors,links=links)
+
 def build_pack(selections):
     out=io.BytesIO(); records=[]; used=set()
     with zipfile.ZipFile(out,'w',zipfile.ZIP_DEFLATED) as z:
-        for row,title in selections:
+        for row,a in selections:
+            title=a['title']
             rec={'row':row,'title':title,'status':'failed'}
             try:
-                a=search_images(title,1)[0]; rec.update(a)
-                if urlparse(a['url']).hostname!='upload.wikimedia.org' or not a['url'].startswith('https://'): raise ValueError('URL non autorisée')
+                rec.update(a)
+                if not eligible(a): raise ValueError('Licence non admissible')
+                if not trusted_image(a['url']): raise ValueError('URL non autorisée')
                 b=bytearray()
                 with request(a['url'],timeout=60,stream=True,allow_redirects=False) as r:
                     if r.status_code!=200: raise RuntimeError(f'HTTP {r.status_code}')
@@ -105,13 +169,13 @@ def build_pack(selections):
                 with Image.open(io.BytesIO(b)) as im:
                     fmt=im.format; im.verify()
                 ext={'JPEG':'jpg','PNG':'png','WEBP':'webp','TIFF':'tif'}[fmt]
-                stem=re.sub(r'[^\w-]+','_',title[5:].rsplit('.',1)[0]).strip('_')[:100]
+                stem=re.sub(r'[^\w-]+','_',title.removeprefix('File:').rsplit('.',1)[0]).strip('_')[:100]
                 base=f'{row:02d}_{stem}'; name=f'{base}.{ext}'; n=2
                 while name in used: name=f'{base}_{n}.{ext}'; n+=1
                 used.add(name); z.writestr(name,b); rec.update(status='ok',filename=name)
             except Exception as e: rec['error']=str(e)
             records.append(rec); time.sleep(.5)
         z.writestr('sources.json',json.dumps(records,ensure_ascii=False,indent=2))
-        buf=io.StringIO(); w=csv.DictWriter(buf,fieldnames=['row','filename','title','status','source','url','license','license_url','author','credit','error'],extrasaction='ignore'); w.writeheader(); w.writerows(records)
+        buf=io.StringIO(); w=csv.DictWriter(buf,fieldnames=['row','filename','title','status','source','url','license','license_url','author','credit','provider','error'],extrasaction='ignore'); w.writeheader(); w.writerows(records)
         z.writestr('sources.csv',buf.getvalue().encode('utf-8-sig'))
     return out.getvalue(),records
