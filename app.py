@@ -5,7 +5,9 @@ from openpyxl.utils import column_index_from_string
 import engine
 
 st.set_page_config(page_title='Media Pack Builder',page_icon='📷',layout='wide')
+APP_VERSION = '1.1.1'
 st.title('Media Pack Builder')
+st.caption(f'Version {APP_VERSION} · 02/12/2026')
 st.caption('Archives documentaires · Wikimedia Commons · Export ZIP')
 up=st.file_uploader('Importer un fichier Excel',type=['xlsx'])
 if not up: st.stop()
