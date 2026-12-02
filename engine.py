@@ -45,15 +45,48 @@ def info(p):
     return dict(title=p['title'],url=a.get('url',''),source=a.get('descriptionurl',''),license=get('LicenseShortName'),license_url=get('LicenseUrl'),author=get('Artist'),credit=get('Credit'),width=a.get('width',0),height=a.get('height',0),mime=a.get('mime',''),description=get('ImageDescription')[:600])
 
 def eligible(a):
-    return a['mime'] in ('image/jpeg','image/png','image/webp','image/tiff') and bool(re.fullmatch(r'(?:Public domain|CC0(?: 1\.0)?|CC BY(?:-SA)? [1-4]\.0)',a['license'],re.I))
+    if a['mime'] not in ('image/jpeg','image/png','image/webp','image/tiff'): return False
+    label=a['license'].strip()
+    if re.fullmatch(r'(?:Public domain|CC0(?: 1\.0)?|CC BY(?:-SA)? [1-4]\.0(?: (?:International|Unported|Generic))?)',label,re.I): return True
+    return bool(re.fullmatch(r'https?://creativecommons\.org/(?:licenses/(?:by|by-sa)/[1-4]\.0|publicdomain/(?:zero|mark)/1\.0)(?:/[a-z-]+)?/?',a['license_url'],re.I))
+
+def normalize(query):
+    if query.startswith('File:'): return query
+    q=re.sub(r'\b(?:Geograph|Wikimedia Commons|Commons)\b',' ',query,flags=re.I)
+    q=re.sub(r'\bGeograph\s*\d+\b',' ',q,flags=re.I)
+    for fr,en in [('mémorial','memorial'),('monument de l’',''),("monument de l'",''),('carte','map'),('NLS','Scotland'),('plage','beach'),('port','harbour'),('épaves','shipwreck'),('écosse','Scotland')]:
+        q=re.sub(r'\b'+re.escape(fr)+r'\b',en,q,flags=re.I)
+    return ' '.join(re.sub(r'[,();]',' ',q).split())
 
 @lru_cache(maxsize=512)
-def search_images(query,limit=5):
+def raw_search(query,limit=20):
     params={'action':'query','prop':'imageinfo','iiprop':'url|size|mime|extmetadata'}
     if query.startswith('File:'): params.update(titles=query,redirects=1)
     else: params.update(generator='search',gsrsearch=query,gsrnamespace=6,gsrlimit=limit)
     d=api(params)
-    return [a for p in sorted(d.get('query',{}).get('pages',{}).values(),key=lambda x:x.get('index',999)) if eligible(a:=info(p))]
+    return [info(p) for p in sorted(d.get('query',{}).get('pages',{}).values(),key=lambda x:x.get('index',999)) if p.get('imageinfo')]
+
+def search_images(query,limit=20):
+    return [a for a in raw_search(query,limit) if eligible(a)]
+
+def discover(query):
+    q=normalize(query)
+    variants=[q]
+    if not q.startswith('File:'):
+        if 'Nairn' in q: variants.extend(['Nairn harbour','Nairn beach'])
+        if 'Iolaire' in q: variants.append('Iolaire memorial')
+        if 'Gloup' in q: variants.append('Gloup memorial')
+        if 'map' in q.lower() and '1892' in q: variants.append('Scotland historical map 1892')
+        if 'Wick Society' in q: variants.append('Wick Caithness historical photographs')
+    else:
+        variants.append(q[5:].rsplit('.',1)[0].replace('_',' '))
+    seen={}; tried=[]
+    for v in dict.fromkeys(variants):
+        if not v.strip(): continue
+        tried.append(v)
+        for a in raw_search(v): seen[a['title']]=a
+        if any(eligible(a) for a in seen.values()): break
+    return {'images':[a for a in seen.values() if eligible(a)][:10],'excluded':[a for a in seen.values() if not eligible(a)],'queries':tried}
 
 def build_pack(selections):
     out=io.BytesIO(); records=[]; used=set()
