@@ -53,7 +53,12 @@ def eligible(a):
 
 def normalize(query):
     if query.startswith('File:'): return query
-    q=re.sub(r'\b(?:Geograph|Wikimedia Commons|Commons)\b',' ',query,flags=re.I)
+    q=query
+    q=re.sub(r"^.*?(?:Pexels|Pixabay|banque d.images|recherche commons).*?:\s*", "", q, flags=re.I)
+    q=re.sub(r'\bGeograph\s*\d+\b',' ',q,flags=re.I)
+    q=re.sub(r'\b(?:Geograph|Wikimedia Commons|Commons|Pexels|Pixabay)\b',' ',q,flags=re.I)
+    for fr,en in [('rails dans le brouillard','railway tracks in fog'),('rails dans brouillard','railway tracks in fog'),('brouillard','fog'),('rails','railway tracks'),('limites des comtés','county boundaries'),('monument de l’',''),("monument de l'",''),('phare','lighthouse'),('train','train'),('gare','railway station'),('cimetière','cemetery'),('navire','ship'),('bateau','boat'),('pêcheurs','fishermen'),('falaises','cliffs'),('village','village'),('pont','bridge'),('ancienne','historic'),('ancien','historic'),('carte historique','historical map')]:
+        q=re.sub(re.escape(fr),en,q,flags=re.I)
     q=re.sub(r'\bGeograph\s*\d+\b',' ',q,flags=re.I)
     for fr,en in [('mémorial','memorial'),('monument de l’',''),("monument de l'",''),('carte','map'),('NLS','Scotland'),('plage','beach'),('port','harbour'),('épaves','shipwreck'),('écosse','Scotland')]:
         q=re.sub(r'\b'+re.escape(fr)+r'\b',en,q,flags=re.I)
@@ -72,9 +77,23 @@ def raw_search(query,limit=20):
 def search_images(query,limit=20):
     return [a for a in raw_search(query,limit) if eligible(a)]
 
+def query_variants(q):
+    if q.startswith('File:'): return [q]
+    q=' '.join(q.split())
+    variants=[q]
+    if 'railway tracks' in q.lower() and 'fog' in q.lower(): variants.extend(['railway tracks fog','railway fog'])
+    if 'Bartholomew' in q: variants.extend(['Bartholomew Scotland map 1892','Scotland county map 1892'])
+    if 'Nairn' in q: variants.extend(['Nairn harbour','Nairn beach'])
+    if 'Iolaire' in q: variants.append('Iolaire memorial')
+    if 'Gloup' in q: variants.append('Gloup memorial')
+    if 'Wick Society' in q: variants.append('Wick Caithness historical photographs')
+    words=q.split()
+    if len(words)>5: variants.append(' '.join(words[:5]))
+    return list(dict.fromkeys(v for v in variants if v.strip()))[:4]
+
 def discover_commons(query):
     q=normalize(query)
-    variants=[q]
+    variants=query_variants(q)
     if not q.startswith('File:'):
         if 'Nairn' in q: variants.extend(['Nairn harbour','Nairn beach'])
         if 'Iolaire' in q: variants.append('Iolaire memorial')
@@ -113,7 +132,8 @@ def openverse(query, source=None):
 
 def europeana(query,key):
     with requests.get('https://api.europeana.eu/record/v2/search.json',params={'wskey':key,'query':query,'qf':'TYPE:IMAGE','rows':20},headers={'User-Agent':USER_AGENT},timeout=30) as r:
-        r.raise_for_status(); data=r.json()
+        if not r.ok: raise RuntimeError(f'Europeana HTTP {r.status_code}')
+        data=r.json()
     out=[]
     for x in data.get('items',[]):
         urls=x.get('edmIsShownBy') or []
@@ -134,10 +154,13 @@ def discover(query,sources=('Wikimedia Commons','Openverse','Geograph','European
         if label not in sources: continue
         try:
             tried.append(label+' : '+q)
-            items=europeana(q,europeana_key) if label=='Europeana' and europeana_key else openverse(q,provider)
-            for x in items:
-                if eligible(x) and trusted_image(x['url']): results.append(x)
-                else: excluded.append(x)
+            for v in query_variants(q)[:3]:
+                if v!=q: tried.append(label+' : '+v)
+                items=europeana(v,europeana_key) if label=='Europeana' and europeana_key else openverse(v,provider)
+                accepted=[x for x in items if eligible(x) and trusted_image(x['url'])]
+                results.extend(accepted)
+                excluded.extend(x for x in items if x not in accepted)
+                if accepted: break
         except Exception as e: errors.append(label+' : '+str(e))
     if 'National Library of Scotland' in sources:
         try:
