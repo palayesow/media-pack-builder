@@ -5,11 +5,11 @@ from openpyxl.utils import column_index_from_string
 import engine
 
 st.set_page_config(page_title='Media Pack Builder',page_icon='📷',layout='wide')
-APP_VERSION = '1.4.0'
+APP_VERSION = '1.5.0'
 st.title('Media Pack Builder')
 st.caption(f'Version {APP_VERSION} · 02/12/2026')
 st.caption('Archives documentaires · Recherche multisource · Export ZIP')
-sources=st.multiselect('Sources',['Wikimedia Commons','Openverse','Geograph','Europeana','National Library of Scotland'],default=['Wikimedia Commons','Openverse','Geograph','Europeana','National Library of Scotland'])
+sources=st.multiselect('Sources',['Wikimedia Commons','Openverse','Geograph','Europeana','National Library of Scotland','Pexels','Pixabay'],default=['Wikimedia Commons','Openverse','Geograph','Europeana','National Library of Scotland','Pexels','Pixabay'])
 import os
 try:
     saved_key=st.secrets.get('EUROPEANA_API_KEY','')
@@ -25,6 +25,21 @@ if 'Europeana' in sources:
         europeana_key=st.text_input('Clé API Europeana (facultative)',type='password')
 
 st.caption('Geograph (recherche textuelle), Europeana sans clé et NLS : recherche via Openverse, couverture partielle. Liens vers les archives pour compléter.')
+def config_key(name,label):
+    try: value=st.secrets.get(name,'')
+    except Exception: value=''
+    value=value or os.getenv(name,'')
+    if value:
+        st.caption(label+' : configurée')
+        return value
+    return st.text_input(label,type='password')
+with st.expander('Configuration IA et banques d’images'):
+    use_ai=st.checkbox('Optimiser les recherches avec OpenAI',value=True)
+    ai_key=config_key('OPENAI_API_KEY','Clé OpenAI') if use_ai else ''
+    ai_model=st.text_input('Modèle OpenAI','gpt-4o-mini')
+    pexels_key=config_key('PEXELS_API_KEY','Clé Pexels') if 'Pexels' in sources else ''
+    pixabay_key=config_key('PIXABAY_API_KEY','Clé Pixabay') if 'Pixabay' in sources else ''
+    st.caption('Seules la consigne de la ligne et sa requête sont envoyées à OpenAI. Les appels API peuvent être facturés. Les images stock sont réservées aux illustrations génériques.')
 up=st.file_uploader('Importer un fichier Excel',type=['xlsx'])
 if not up: st.stop()
 data=up.getvalue()
@@ -47,7 +62,7 @@ except Exception as e:
     st.error(str(e)); st.stop()
 finally: wb.close()
 if not rows: st.warning('Aucune ligne candidate'); st.stop()
-key=hashlib.sha256(data+sheet.encode()+column.encode()+APP_VERSION.encode()+str(sources).encode()+hashlib.sha256(europeana_key.encode()).digest()).hexdigest()
+key=hashlib.sha256(data+sheet.encode()+column.encode()+APP_VERSION.encode()+str(sources).encode()+hashlib.sha256((europeana_key+ai_key+pexels_key+pixabay_key+ai_model).encode()).digest()).hexdigest()
 if st.session_state.get('filekey')!=key:
     st.session_state.update(filekey=key,results={},pack=None,records=[])
 edited=st.data_editor(rows,disabled=['row','instruction'],key='edit'+key)
@@ -61,7 +76,7 @@ if st.button('Rechercher les prochaines lignes',disabled=not active):
     progress=st.progress(0)
     for i,r in enumerate(pending):
         try:
-            st.session_state.results[r['row']]=engine.discover(r['query'],sources,europeana_key)
+            st.session_state.results[r['row']]=engine.discover(r['query'],sources,europeana_key,ai_key,pexels_key,pixabay_key,r['instruction'],ai_model)
             st.session_state.results[r['row']]['input_query']=r['query']
         except engine.RateLimited as e:
             st.warning(str(e)); break
@@ -76,6 +91,7 @@ for r in active:
     if result.get('input_query')!=r['query']: continue
     candidates=result['images']
     with st.expander(f"Ligne {n} — {r['query']}"):
+        if result.get('ai_queries'): st.caption('Requêtes IA : '+ ' / '.join(result['ai_queries']))
         st.caption('Recherches : '+ ' / '.join(result['queries']))
         for err in result.get('errors',[]): st.warning(err)
         for label,url in result.get('links',[]): st.markdown(f'[{label}]({url})')
