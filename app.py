@@ -5,10 +5,13 @@ from openpyxl.utils import column_index_from_string
 import engine
 
 st.set_page_config(page_title='Media Pack Builder',page_icon='📷',layout='wide')
-APP_VERSION = '1.2.0'
+APP_VERSION = '1.3.0'
 st.title('Media Pack Builder')
 st.caption(f'Version {APP_VERSION} · 02/12/2026')
-st.caption('Archives documentaires · Wikimedia Commons · Export ZIP')
+st.caption('Archives documentaires · Recherche multisource · Export ZIP')
+sources=st.multiselect('Sources',['Wikimedia Commons','Openverse','Geograph','Europeana','National Library of Scotland'],default=['Wikimedia Commons','Openverse','Geograph','Europeana','National Library of Scotland'])
+europeana_key=st.text_input('Clé API Europeana (facultative)',type='password') if 'Europeana' in sources else ''
+st.caption('Geograph, Europeana sans clé et NLS : recherche via Openverse, couverture partielle. Liens vers les archives pour compléter.')
 up=st.file_uploader('Importer un fichier Excel',type=['xlsx'])
 if not up: st.stop()
 data=up.getvalue()
@@ -31,7 +34,7 @@ except Exception as e:
     st.error(str(e)); st.stop()
 finally: wb.close()
 if not rows: st.warning('Aucune ligne candidate'); st.stop()
-key=hashlib.sha256(data+sheet.encode()+column.encode()+APP_VERSION.encode()).hexdigest()
+key=hashlib.sha256(data+sheet.encode()+column.encode()+APP_VERSION.encode()+str(sources).encode()+hashlib.sha256(europeana_key.encode()).digest()).hexdigest()
 if st.session_state.get('filekey')!=key:
     st.session_state.update(filekey=key,results={},pack=None,records=[])
 edited=st.data_editor(rows,disabled=['row','instruction'],key='edit'+key)
@@ -44,7 +47,7 @@ if st.button('Rechercher les prochaines lignes',disabled=not active):
     pending=[r for r in active if r['row'] not in st.session_state.results][:batch_size]
     progress=st.progress(0)
     for i,r in enumerate(pending):
-        try: st.session_state.results[r['row']]=engine.discover(r['query'])
+        try: st.session_state.results[r['row']]=engine.discover(r['query'],sources,europeana_key)
         except engine.RateLimited as e:
             st.warning(str(e)); break
         except Exception as e: st.error(f"Ligne {r['row']} : {e}")
@@ -58,6 +61,8 @@ for r in active:
     candidates=result['images']
     with st.expander(f"Ligne {n} — {r['query']}"):
         st.caption('Recherches : '+ ' / '.join(result['queries']))
+        for err in result.get('errors',[]): st.warning(err)
+        for label,url in result.get('links',[]): st.markdown(f'[{label}]({url})')
         if result['excluded']:
             st.caption(f"{len(result['excluded'])} fichiers écartés (licence ou format).")
             for x in result['excluded'][:5]:
@@ -65,10 +70,10 @@ for r in active:
         if not candidates:
             st.warning('Aucun fichier trouvé' if not result['excluded'] else 'Fichiers trouvés mais non admissibles au téléchargement')
             continue
-        titles=st.multiselect('Fichiers à retenir',[a['title'] for a in candidates],key=f'{key}-{n}')
-        selections.extend((n,t) for t in titles)
+        indices=st.multiselect('Fichiers à retenir',list(range(len(candidates))),format_func=lambda i: candidates[i]['title']+' — '+candidates[i].get('provider',''),key=f'{key}-{n}')
+        selections.extend((n,candidates[i]) for i in indices)
         for a in candidates:
-            st.markdown(f"[{a['title']}]({a['source']}) — {a['license']} — {a['width']} × {a['height']}")
+            st.markdown(f"[{a['title']}]({a['source']}) — {a.get('provider','')} — {a['license'] or a['license_url']} — {a['width']} × {a['height']}")
             st.caption(a['author']); st.write(a['description']); st.image(a['url'],width=220)
 if st.button('Créer le ZIP',disabled=not selections):
     with st.spinner('Téléchargement...'):
