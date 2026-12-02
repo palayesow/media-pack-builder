@@ -5,13 +5,26 @@ from openpyxl.utils import column_index_from_string
 import engine
 
 st.set_page_config(page_title='Media Pack Builder',page_icon='📷',layout='wide')
-APP_VERSION = '1.3.0'
+APP_VERSION = '1.3.1'
 st.title('Media Pack Builder')
 st.caption(f'Version {APP_VERSION} · 02/12/2026')
 st.caption('Archives documentaires · Recherche multisource · Export ZIP')
 sources=st.multiselect('Sources',['Wikimedia Commons','Openverse','Geograph','Europeana','National Library of Scotland'],default=['Wikimedia Commons','Openverse','Geograph','Europeana','National Library of Scotland'])
-europeana_key=st.text_input('Clé API Europeana (facultative)',type='password') if 'Europeana' in sources else ''
-st.caption('Geograph, Europeana sans clé et NLS : recherche via Openverse, couverture partielle. Liens vers les archives pour compléter.')
+import os
+try:
+    saved_key=st.secrets.get('EUROPEANA_API_KEY','')
+except Exception:
+    saved_key=''
+saved_key=saved_key or os.getenv('EUROPEANA_API_KEY','')
+europeana_key=''
+if 'Europeana' in sources:
+    if saved_key:
+        europeana_key=saved_key
+        st.success('Europeana : clé API configurée')
+    else:
+        europeana_key=st.text_input('Clé API Europeana (facultative)',type='password')
+
+st.caption('Geograph (recherche textuelle), Europeana sans clé et NLS : recherche via Openverse, couverture partielle. Liens vers les archives pour compléter.')
 up=st.file_uploader('Importer un fichier Excel',type=['xlsx'])
 if not up: st.stop()
 data=up.getvalue()
