@@ -5,7 +5,7 @@ from openpyxl.utils import column_index_from_string
 import engine
 
 st.set_page_config(page_title='Media Pack Builder',page_icon='📷',layout='wide')
-APP_VERSION = '1.3.1'
+APP_VERSION = '1.4.0'
 st.title('Media Pack Builder')
 st.caption(f'Version {APP_VERSION} · 02/12/2026')
 st.caption('Archives documentaires · Recherche multisource · Export ZIP')
@@ -42,7 +42,7 @@ try:
         q='File:'+m.group(1).strip() if m else re.split(r'—|;|\(lien\)',s)[0].strip()
         m2=re.search('«([^»]+)»',s)
         if not m and m2 and 'Recherche Commons' in s: q=m2.group(1)
-        rows.append(dict(row=i,instruction=s,query=q,include=True))
+        rows.append(dict(row=i,instruction=s,query=engine.normalize(q),include=True))
 except Exception as e:
     st.error(str(e)); st.stop()
 finally: wb.close()
@@ -57,10 +57,12 @@ if st.button('Réinitialiser les recherches'):
     st.session_state.results={}; st.session_state.pack=None
 if st.button('Rechercher les prochaines lignes',disabled=not active):
     st.session_state.pack=None
-    pending=[r for r in active if r['row'] not in st.session_state.results][:batch_size]
+    pending=[r for r in active if r['row'] not in st.session_state.results or st.session_state.results[r['row']].get('input_query')!=r['query']][:batch_size]
     progress=st.progress(0)
     for i,r in enumerate(pending):
-        try: st.session_state.results[r['row']]=engine.discover(r['query'],sources,europeana_key)
+        try:
+            st.session_state.results[r['row']]=engine.discover(r['query'],sources,europeana_key)
+            st.session_state.results[r['row']]['input_query']=r['query']
         except engine.RateLimited as e:
             st.warning(str(e)); break
         except Exception as e: st.error(f"Ligne {r['row']} : {e}")
@@ -71,6 +73,7 @@ for r in active:
     n=r['row']
     if n not in st.session_state.results: continue
     result=st.session_state.results[n]
+    if result.get('input_query')!=r['query']: continue
     candidates=result['images']
     with st.expander(f"Ligne {n} — {r['query']}"):
         st.caption('Recherches : '+ ' / '.join(result['queries']))
@@ -81,9 +84,10 @@ for r in active:
             for x in result['excluded'][:5]:
                 st.markdown(f"[{x['title']}]({x['source']}) — {x['license'] or 'Licence inconnue'}")
         if not candidates:
-            st.warning('Aucun fichier trouvé' if not result['excluded'] else 'Fichiers trouvés mais non admissibles au téléchargement')
+            st.warning('Recherche incomplète : certaines sources ont échoué' if result.get('errors') else ('Aucun fichier trouvé pour ces mots-clés' if not result['excluded'] else 'Fichiers trouvés mais non admissibles au téléchargement'))
+            st.caption('Modifiez la requête dans le tableau puis relancez la recherche.')
             continue
-        indices=st.multiselect('Fichiers à retenir',list(range(len(candidates))),format_func=lambda i: candidates[i]['title']+' — '+candidates[i].get('provider',''),key=f'{key}-{n}')
+        indices=st.multiselect('Fichiers à retenir',list(range(len(candidates))),format_func=lambda i: candidates[i]['title']+' — '+candidates[i].get('provider',''),key=f'{key}-{n}-{hashlib.sha256(r["query"].encode()).hexdigest()}')
         selections.extend((n,candidates[i]) for i in indices)
         for a in candidates:
             st.markdown(f"[{a['title']}]({a['source']}) — {a.get('provider','')} — {a['license'] or a['license_url']} — {a['width']} × {a['height']}")
