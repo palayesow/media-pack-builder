@@ -5,7 +5,7 @@ from openpyxl.utils import column_index_from_string
 import engine
 
 st.set_page_config(page_title='Media Pack Builder',page_icon='📷',layout='wide')
-APP_VERSION = '1.1.1'
+APP_VERSION = '1.2.0'
 st.title('Media Pack Builder')
 st.caption(f'Version {APP_VERSION} · 02/12/2026')
 st.caption('Archives documentaires · Wikimedia Commons · Export ZIP')
@@ -31,18 +31,20 @@ except Exception as e:
     st.error(str(e)); st.stop()
 finally: wb.close()
 if not rows: st.warning('Aucune ligne candidate'); st.stop()
-key=hashlib.sha256(data+sheet.encode()+column.encode()).hexdigest()
+key=hashlib.sha256(data+sheet.encode()+column.encode()+APP_VERSION.encode()).hexdigest()
 if st.session_state.get('filekey')!=key:
     st.session_state.update(filekey=key,results={},pack=None,records=[])
 edited=st.data_editor(rows,disabled=['row','instruction'],key='edit'+key)
 active=[r for r in edited if r['include'] and r['query'].strip()]
 batch_size=st.selectbox('Nombre de lignes par recherche',[2,5,10],index=0)
+if st.button('Réinitialiser les recherches'):
+    st.session_state.results={}; st.session_state.pack=None
 if st.button('Rechercher les prochaines lignes',disabled=not active):
     st.session_state.pack=None
     pending=[r for r in active if r['row'] not in st.session_state.results][:batch_size]
     progress=st.progress(0)
     for i,r in enumerate(pending):
-        try: st.session_state.results[r['row']]=engine.search_images(r['query'])
+        try: st.session_state.results[r['row']]=engine.discover(r['query'])
         except engine.RateLimited as e:
             st.warning(str(e)); break
         except Exception as e: st.error(f"Ligne {r['row']} : {e}")
@@ -52,9 +54,17 @@ selections=[]
 for r in active:
     n=r['row']
     if n not in st.session_state.results: continue
-    candidates=st.session_state.results[n]
+    result=st.session_state.results[n]
+    candidates=result['images']
     with st.expander(f"Ligne {n} — {r['query']}"):
-        if not candidates: st.warning('Aucun résultat admissible'); continue
+        st.caption('Recherches : '+ ' / '.join(result['queries']))
+        if result['excluded']:
+            st.caption(f"{len(result['excluded'])} fichiers écartés (licence ou format).")
+            for x in result['excluded'][:5]:
+                st.markdown(f"[{x['title']}]({x['source']}) — {x['license'] or 'Licence inconnue'}")
+        if not candidates:
+            st.warning('Aucun fichier trouvé' if not result['excluded'] else 'Fichiers trouvés mais non admissibles au téléchargement')
+            continue
         titles=st.multiselect('Fichiers à retenir',[a['title'] for a in candidates],key=f'{key}-{n}')
         selections.extend((n,t) for t in titles)
         for a in candidates:
