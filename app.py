@@ -5,7 +5,7 @@ from openpyxl.utils import column_index_from_string
 import engine
 
 st.set_page_config(page_title='Media Pack Builder',page_icon='📷',layout='wide')
-APP_VERSION = '1.5.0'
+APP_VERSION = '1.5.1'
 st.title('Media Pack Builder')
 st.caption(f'Version {APP_VERSION} · 02/12/2026')
 st.caption('Archives documentaires · Recherche multisource · Export ZIP')
@@ -40,6 +40,40 @@ with st.expander('Configuration IA et banques d’images'):
     pexels_key=config_key('PEXELS_API_KEY','Clé Pexels') if 'Pexels' in sources else ''
     pixabay_key=config_key('PIXABAY_API_KEY','Clé Pixabay') if 'Pixabay' in sources else ''
     st.caption('Seules la consigne de la ligne et sa requête sont envoyées à OpenAI. Les appels API peuvent être facturés. Les images stock sont réservées aux illustrations génériques.')
+st.subheader('État des services')
+if not use_ai:
+    st.info('OpenAI : désactivé manuellement — recherche classique.')
+elif ai_key:
+    st.success('OpenAI : clé configurée — optimisation IA activée (validité non encore vérifiée).')
+else:
+    st.warning('OpenAI : clé API manquante — recherche classique, sans IA.')
+if st.button('Tester la connexion OpenAI',disabled=not bool(ai_key)):
+    try:
+        test=engine.ai_plan('Railway tracks in fog','railway tracks in fog',ai_key,ai_model)
+        if not test.get('queries'): raise ValueError('Réponse vide')
+        st.success('OpenAI : connexion vérifiée, moteur IA opérationnel.')
+    except Exception:
+        st.error('OpenAI : test échoué — vérifier la clé, le modèle et les crédits API.')
+for provider,provider_key in [('Pexels',pexels_key),('Pixabay',pixabay_key)]:
+    if provider not in sources:
+        st.info(provider+' : désactivé — aucune recherche sur cette banque.')
+    elif not provider_key:
+        st.warning(provider+' : clé API manquante — aucune recherche sur cette banque.')
+    else:
+        st.success(provider+' : clé configurée — recherche disponible pour les illustrations génériques (validité non vérifiée).')
+if 'Europeana' not in sources:
+    st.info('Europeana : désactivée.')
+elif europeana_key:
+    st.success('Europeana : clé configurée — API directe (validité non vérifiée).')
+else:
+    st.warning('Europeana : clé manquante — API directe non utilisée, recherche indirecte via Openverse.')
+for provider in ['Wikimedia Commons','Openverse','Geograph','National Library of Scotland']:
+    if provider in sources:
+        st.caption(provider+' : sélectionné — aucune clé requise.')
+    else:
+        st.caption(provider+' : désactivé.')
+sources=[s for s in sources if not (s=='Pexels' and not pexels_key) and not (s=='Pixabay' and not pixabay_key)]
+st.caption('Sources de recherche effectives : '+(', '.join(sources) or 'aucune'))
 up=st.file_uploader('Importer un fichier Excel',type=['xlsx'])
 if not up: st.stop()
 data=up.getvalue()
@@ -70,7 +104,7 @@ active=[r for r in edited if r['include'] and r['query'].strip()]
 batch_size=st.selectbox('Nombre de lignes par recherche',[2,5,10],index=0)
 if st.button('Réinitialiser les recherches'):
     st.session_state.results={}; st.session_state.pack=None
-if st.button('Rechercher les prochaines lignes',disabled=not active):
+if st.button('Rechercher les prochaines lignes',disabled=not active or not sources):
     st.session_state.pack=None
     pending=[r for r in active if r['row'] not in st.session_state.results or st.session_state.results[r['row']].get('input_query')!=r['query']][:batch_size]
     progress=st.progress(0)
