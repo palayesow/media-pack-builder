@@ -1,0 +1,63 @@
+import io,re,hashlib
+import streamlit as st
+from openpyxl import load_workbook
+from openpyxl.utils import column_index_from_string
+import engine
+
+st.set_page_config(page_title='Media Pack Builder',page_icon='📷',layout='wide')
+st.title('Media Pack Builder')
+st.caption('Archives documentaires · Wikimedia Commons · Export ZIP')
+up=st.file_uploader('Importer un fichier Excel',type=['xlsx'])
+if not up: st.stop()
+data=up.getvalue()
+wb=load_workbook(io.BytesIO(data),read_only=True,data_only=True)
+sheet=st.selectbox('Feuille',wb.sheetnames)
+column=st.text_input('Colonne des images','K').upper()
+try:
+    idx=column_index_from_string(column)-1
+    rows=[]
+    for i,r in enumerate(wb[sheet].values,1):
+        if i==1 or len(r)<=idx or not r[idx]: continue
+        s=str(r[idx])
+        if re.search(r'aucune image',s,re.I): continue
+        m=re.search(r'File:([^;—]+?\.(?:jpg|jpeg|png|tif))',s,re.I)
+        q='File:'+m.group(1).strip() if m else re.split(r'—|;|\(lien\)',s)[0].strip()
+        m2=re.search('«([^»]+)»',s)
+        if not m and m2 and 'Recherche Commons' in s: q=m2.group(1)
+        rows.append(dict(row=i,instruction=s,query=q,include=True))
+except Exception as e:
+    st.error(str(e)); st.stop()
+finally: wb.close()
+if not rows: st.warning('Aucune ligne candidate'); st.stop()
+key=hashlib.sha256(data+sheet.encode()+column.encode()).hexdigest()
+if st.session_state.get('filekey')!=key:
+    st.session_state.update(filekey=key,results={},pack=None,records=[])
+edited=st.data_editor(rows,disabled=['row','instruction'],key='edit'+key)
+active=[r for r in edited if r['include'] and r['query'].strip()]
+if st.button('Rechercher les images sélectionnées',disabled=not active):
+    st.session_state.results={}; st.session_state.pack=None
+    progress=st.progress(0)
+    for i,r in enumerate(active):
+        try: st.session_state.results[r['row']]=engine.search_images(r['query'])
+        except Exception as e: st.error(f"Ligne {r['row']} : {e}")
+        progress.progress((i+1)/len(active))
+selections=[]
+for r in active:
+    n=r['row']
+    if n not in st.session_state.results: continue
+    candidates=st.session_state.results[n]
+    with st.expander(f"Ligne {n} — {r['query']}"):
+        if not candidates: st.warning('Aucun résultat admissible'); continue
+        titles=st.multiselect('Fichiers à retenir',[a['title'] for a in candidates],key=f'{key}-{n}')
+        selections.extend((n,t) for t in titles)
+        for a in candidates:
+            st.markdown(f"[{a['title']}]({a['source']}) — {a['license']} — {a['width']} × {a['height']}")
+            st.caption(a['author']); st.write(a['description']); st.image(a['url'],width=220)
+if st.button('Créer le ZIP',disabled=not selections):
+    with st.spinner('Téléchargement...'):
+        st.session_state.pack,st.session_state.records=engine.build_pack(selections)
+if st.session_state.pack:
+    records=st.session_state.records
+    st.write(f"{sum(r['status']=='ok' for r in records)} images téléchargées sur {len(records)}")
+    st.dataframe(records)
+    st.download_button('Télécharger le ZIP',st.session_state.pack,'media-pack.zip','application/zip')
