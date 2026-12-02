@@ -57,6 +57,8 @@ def normalize(query):
     q=re.sub(r'\bGeograph\s*\d+\b',' ',q,flags=re.I)
     for fr,en in [('mémorial','memorial'),('monument de l’',''),("monument de l'",''),('carte','map'),('NLS','Scotland'),('plage','beach'),('port','harbour'),('épaves','shipwreck'),('écosse','Scotland')]:
         q=re.sub(r'\b'+re.escape(fr)+r'\b',en,q,flags=re.I)
+    q=re.sub(r'avec les limites des comtés','county boundaries',q,flags=re.I)
+    q=re.sub(r'\b(?:avec|les|des|du|de|la|le|photos)\b',' ',q,flags=re.I)
     return ' '.join(re.sub(r'[,();]',' ',q).split())
 
 @lru_cache(maxsize=512)
@@ -96,11 +98,14 @@ def trusted_image(url):
 
 def openverse(query, source=None):
     params={'q':query,'page_size':20,'license':'cc0,pdm,by,by-sa'}
-    if source: params['source']=source
+    if source and source != 'geograph': params['source']=source
+    if source == 'geograph': params['q']=query+' geograph'
     with requests.get('https://api.openverse.org/v1/images/',params=params,headers={'User-Agent':USER_AGENT},timeout=30) as r:
-        r.raise_for_status(); data=r.json()
+        if not r.ok: raise RuntimeError(f'API HTTP {r.status_code}')
+        data=r.json()
     out=[]
     for x in data.get('results',[]):
+        if source == 'geograph' and 'geograph' not in str(x.get('foreign_landing_url','')).lower() and 'geograph' not in str(x.get('source','')).lower(): continue
         lic=x.get('license',''); ver=x.get('license_version') or ''
         url=x.get('url') or ''
         out.append(dict(title=x.get('title') or 'Untitled',url=url,source=x.get('foreign_landing_url') or '',license=lic+' '+ver,license_url=x.get('license_url') or '',author=x.get('creator') or '',credit=x.get('attribution') or '',width=x.get('width') or 0,height=x.get('height') or 0,mime='image/jpeg',description='',provider='Openverse / '+str(x.get('source') or x.get('provider') or '')))
