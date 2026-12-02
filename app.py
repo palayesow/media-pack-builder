@@ -34,13 +34,18 @@ if st.session_state.get('filekey')!=key:
     st.session_state.update(filekey=key,results={},pack=None,records=[])
 edited=st.data_editor(rows,disabled=['row','instruction'],key='edit'+key)
 active=[r for r in edited if r['include'] and r['query'].strip()]
-if st.button('Rechercher les images sélectionnées',disabled=not active):
-    st.session_state.results={}; st.session_state.pack=None
+batch_size=st.selectbox('Nombre de lignes par recherche',[2,5,10],index=0)
+if st.button('Rechercher les prochaines lignes',disabled=not active):
+    st.session_state.pack=None
+    pending=[r for r in active if r['row'] not in st.session_state.results][:batch_size]
     progress=st.progress(0)
-    for i,r in enumerate(active):
+    for i,r in enumerate(pending):
         try: st.session_state.results[r['row']]=engine.search_images(r['query'])
+        except engine.RateLimited as e:
+            st.warning(str(e)); break
         except Exception as e: st.error(f"Ligne {r['row']} : {e}")
-        progress.progress((i+1)/len(active))
+        progress.progress((i+1)/len(pending))
+    if not pending: st.info('Toutes les lignes sélectionnées ont déjà été recherchées.')
 selections=[]
 for r in active:
     n=r['row']
